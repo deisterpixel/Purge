@@ -1,0 +1,3 @@
+#!/bin/bash
+# Purge never authenticates, scripts other apps or stops processes through Mole.
+exit 1

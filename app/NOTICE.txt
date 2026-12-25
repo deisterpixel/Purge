@@ -1,0 +1,13 @@
+Purge 1.0 (2026)
+
+Purge is a graphical Mac app for cleaning up disk space. It is free software
+under the GNU General Public License, version 3. The licence text is in
+LICENSE.txt. There is NO WARRANTY, to the extent permitted by law.
+
+It contains the unmodified command line core of Mole (bin/, lib/, mole),
+Copyright the Mole contributors, GPL-3.0, https://github.com/tw93/mole.
+The app, the adapter in engine/app/engine/ and the build scripts were added in
+December 2026. Purge is not affiliated with or endorsed by the makers of Mole.
+
+Complete corresponding source: the app/ folder and the rest of the repository
+this app was built from. If you pass the app on, pass on that source too.
