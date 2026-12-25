@@ -9,7 +9,7 @@
 Finds caches, old project folders, installers and unused apps. Purge starts in preview mode and lists exactly what it would delete.
 
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-1f7ed0)](../LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/deisterpixel/Mole/purge-app?color=3fa34d)](https://github.com/deisterpixel/Mole/commits/purge-app)
+[![Last commit](https://img.shields.io/github/last-commit/deisterpixel/Purge/purge-app?color=3fa34d)](https://github.com/deisterpixel/Purge/commits/purge-app)
 ![Status: prototype](https://img.shields.io/badge/status-prototype-e58e0a)
 ![macOS 14 or later](https://img.shields.io/badge/macOS-14%2B-24292f?logo=apple&logoColor=white)<br>
 ![App: Swift](https://img.shields.io/badge/app-Swift-f05138?logo=swift&logoColor=white)
@@ -51,8 +51,8 @@ Purge is an independent graphical app built on the open-source command line clea
 ## Install
 
 ```bash
-git clone --branch purge-app https://github.com/deisterpixel/Mole.git purge
-cd purge
+git clone https://github.com/deisterpixel/Purge.git
+cd Purge
 ./app/scripts/build-app.sh
 open app/build/Purge.app
 ```
