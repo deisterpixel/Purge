@@ -89,6 +89,12 @@ public final class Engine: Sendable {
         }
     }
 
+    /// Folders and files from the name search. The engine applies its own, stricter gates.
+    public func trashFound(_ items: [FoundItem], mode: RunMode, progress: @escaping Progress, onResult: @escaping @Sendable (RemovalResult) -> Void) async throws {
+        guard !items.isEmpty else { return }
+        try await client.run("trash-found", mode: mode, request: items.flatMap { [$0.path, $0.identity] }) { Self.forward($0, progress, onResult) }
+    }
+
     public func history() async throws -> [HistoryEntry] {
         let list = Collector<HistoryEntry>(), json = Collector<String>()
         try await client.run("history") { r in

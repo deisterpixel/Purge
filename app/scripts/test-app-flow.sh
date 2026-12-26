@@ -19,6 +19,10 @@ fill 20 .Trash/Alt/a.bin
 fill 10 .Trash/b.bin
 fill 15 Library/Caches/org.demo.eins/c
 fill 8 Library/Caches/org.demo.zwei/c
+mkdir -p "$h"/{DEV/LLM/ComfyUI/{models,output},"Library/Application Support/ComfyUI",Library/Preferences}
+fill 70 DEV/LLM/ComfyUI/models/sd.safetensors
+fill 2 DEV/LLM/ComfyUI/output/bild.png
+fill 1 "Library/Application Support/ComfyUI/state.db"
 cat > "$box/boxed-engine.sh" << BOXED
 #!/bin/bash
 # The app's request folder is in the system temp folder, which the sandbox locks.

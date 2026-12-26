@@ -37,6 +37,7 @@ Purge is an independent graphical app built on the open-source command line clea
 
 - **Clean up:** caches of apps, browsers and developer tools, logs, leftovers of deleted apps, `node_modules` and build folders, installers and the Trash.
 - **Unused apps:** shows when you last opened each app and removes it together with the leftovers Mole finds. Personal app data stays.
+- **Search and remove:** type a name and find the app, its folders, models and settings, even for tools that were never a Mac app, such as ComfyUI. Nothing is ticked for you, and folders in use are left alone.
 - **Storage map:** shows which folders take up space and lists your largest files.
 - **History:** every deletion, including those made with Mole in the terminal.
 - **Preview first:** every path with its size, before anything is deleted.
@@ -71,7 +72,7 @@ Give Purge **Full Disk Access** in System Settings › Privacy & Security, then 
 | What | Where it goes |
 | --- | --- |
 | Caches, logs, leftovers, project folders, installers, Trash contents | Deleted permanently |
-| Apps with their leftovers, large files from the storage map | Moved to the Trash |
+| Apps with their leftovers, search results, large files from the storage map | Moved to the Trash |
 
 ## How it works
 

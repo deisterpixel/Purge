@@ -61,12 +61,16 @@ private struct ConfirmView: View {
         case .clean(let l): l.reduce(0) { $0 + $1.bytes }
         case .uninstall(let p): p.filter { !$0.running }.reduce(0) { $0 + $1.bytes }
         case .trash(let f): f.reduce(0) { $0 + $1.bytes }
+        case .found(let p, let f, _): p.filter { !$0.running }.reduce(0) { $0 + $1.bytes } + f.reduce(0) { $0 + $1.bytes }
         }
     }
     private var nothing: Bool {
         if case .uninstall(let p) = job { return p.allSatisfy { $0.refusal != nil || $0.running } }
+        if case .found(let p, let f, _) = job { return f.isEmpty && p.allSatisfy { $0.refusal != nil || $0.running } }
         return false
     }
+    /// Finder cannot put apps back by itself.
+    private var movesApps: Bool { switch job { case .uninstall, .found: true; default: false } }
     private var permanent: Bool { if case .clean = job { return true }; return false }
     private var title: String {
         if model.mode == .preview { return "Vorschau für \(Format.bytes(bytes))" }
@@ -74,7 +78,7 @@ private struct ConfirmView: View {
     }
     private var text: String {
         if model.mode == .preview { return "Purge prüft jede Datei noch einmal und zeigt, was gelöscht würde. Es wird nichts entfernt." }
-        if case .uninstall = job { return "Danach liegt alles im Papierkorb. Zum Wiederherstellen ziehst du es von dort an den alten Ort zurück. Platz wird erst frei, wenn du den Papierkorb leerst." }
+        if movesApps { return "Danach liegt alles im Papierkorb. Zum Wiederherstellen ziehst du es von dort an den alten Ort zurück. Platz wird erst frei, wenn du den Papierkorb leerst." }
         return permanent ? "Diese Dateien landen nicht im Papierkorb und lassen sich nicht zurückholen. Zwischenspeicher werden mit ihrem aktuellen Inhalt gelöscht, alles andere nur, wenn es seit der Suche unverändert ist."
             : "Du kannst sie im Finder zurücklegen. Platz wird erst frei, wenn du den Papierkorb leerst."
     }
@@ -91,17 +95,13 @@ private struct ConfirmView: View {
                 ForEach(l) { PathRow(path: $0.path, right: $0.sizeKnown ? Format.bytes($0.bytes) : "Größe offen", note: $0.note) }
             case .trash(let f):
                 ForEach(f) { PathRow(path: $0.path, right: Format.bytes($0.bytes)) }
-            case .uninstall(let plans):
-                ForEach(plans) { p in
-                    Text(p.name).font(.ui(14, .bold)).padding(.top, 6)
-                    if let r = p.refusal { Text(r).font(.ui(13)).foregroundStyle(Theme.warnFg).fixedSize(horizontal: false, vertical: true) }
-                    else if p.running { Text("Die App läuft noch. Beende sie und versuche es erneut.").font(.ui(13)).foregroundStyle(Theme.warnFg) }
-                    else if !p.note.isEmpty { Text(p.note).font(.ui(13)).foregroundStyle(Theme.muted) }
-                    ForEach(Array(p.entries.enumerated()), id: \.offset) { _, e in
-                        let goes = e.kind == .app || e.kind == .leftover
-                        PathRow(path: e.path, right: goes ? (e.bytes > 0 ? Format.bytes(e.bytes) : "Größe offen") : e.kind == .system ? "braucht Admin" : "bleibt", dim: !goes || p.refusal != nil)
-                    }
-                }
+            case .uninstall(let plans): planRows(plans)
+            case .found(let plans, let items, let held):
+                planRows(plans, also: items.map(\.path))
+                if !plans.isEmpty, !items.isEmpty { Text("Weitere Funde").font(.ui(14, .bold)).padding(.top, 10) }
+                ForEach(items) { PathRow(path: $0.path, right: Format.bytes($0.bytes), note: $0.notes.joined(separator: ". ")) }
+                if !held.isEmpty { Text("Bleibt vorerst liegen").font(.ui(14, .bold)).padding(.top, 10) }
+                ForEach(held) { PathRow(path: $0.item.path, right: "bleibt", note: $0.reason, dim: true) }
             }
         }
         HStack {
@@ -110,6 +110,19 @@ private struct ConfirmView: View {
             // No default key in live mode: Return must not delete by accident.
             Button(model.mode == .preview ? "Vorschau starten" : permanent ? "Endgültig löschen" : "In den Papierkorb") { model.run(job) }
                 .buttonStyle(CoralButton(height: 46)).disabled(nothing)
+        }
+    }
+    /// `also`: ticked on its own, so it must not be shown as staying.
+    private func planRows(_ plans: [UninstallPlan], also: [String] = []) -> some View {
+        ForEach(plans) { p in
+            Text(p.name).font(.ui(14, .bold)).padding(.top, 6)
+            if let r = p.refusal { Text(r).font(.ui(13)).foregroundStyle(Theme.warnFg).fixedSize(horizontal: false, vertical: true) }
+            else if p.running { Text("Die App läuft noch. Beende sie und versuche es erneut.").font(.ui(13)).foregroundStyle(Theme.warnFg) }
+            else if !p.note.isEmpty { Text(p.note).font(.ui(13)).foregroundStyle(Theme.muted) }
+            ForEach(Array(p.entries.filter { e in e.kind == .app || e.kind == .leftover || !also.contains { e.path == $0 || e.path.hasPrefix($0 + "/") } }.enumerated()), id: \.offset) { _, e in
+                let goes = e.kind == .app || e.kind == .leftover
+                PathRow(path: e.path, right: goes ? (e.bytes > 0 ? Format.bytes(e.bytes) : "Größe offen") : e.kind == .system ? "braucht Admin" : "bleibt", dim: !goes || p.refusal != nil)
+            }
         }
     }
 }

@@ -353,6 +353,163 @@ class Files(Box):
         self.assertTrue(os.path.exists(b) and os.path.exists(k) and os.path.exists(out))
 
 
+class Found(Box):
+    """Whole folders picked in the name search."""
+
+    def fid(self, p):
+        s = os.lstat(p)
+        n = 1 + sum(len(d) + len([x for x in f if x != ".DS_Store"]) for _, d, f in os.walk(p))
+        return f"{s.st_dev}:{s.st_ino}:{int(s.st_mtime)}@{self.t0}@{n}"
+
+    def req(self, *paths):
+        return [x for p in paths for x in (p, self.fid(p))]
+
+    def why(self, records):
+        return {r[1]: r[4] for r in records if r[0] == "result"}
+
+    def scanned(self):
+        time.sleep(1.1)
+        self.t0 = int(time.time())
+        time.sleep(1.1)
+
+    def test_folder_to_trash(self):
+        a = self.h("DEV/LLM/Com fyUI 'ü' [x]")
+        self.write(a + "/models/sd.safetensors")
+        self.write(a + "/.venv/bin/python")
+        precious = self.write(self.h("Documents/bild.png"))
+        os.symlink(precious, a + "/link.png")
+        n = self.write(self.h("DEV/LLM/neighbour/f"))
+        self.write(self.h(".Trash", os.path.basename(a), "older"))
+        self.scanned()
+        self.write(a + "/models/.DS_Store", b"finder")  # looking at it in Finder is no change
+        before, r = self.tree(), self.req(a)
+        self.assertEqual(self.results(self.run_engine("trash-found", "preview", r)), {a: "would"})
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.results(self.run_engine("trash-found", "live", r)), {a: "removed"})
+        self.assertFalse(os.path.exists(a))
+        self.assertTrue(os.path.exists(precious) and os.path.exists(n))
+        kept = [d for d, _, f in os.walk(self.h(".Trash")) if "sd.safetensors" in f]
+        self.assertEqual(len(kept), 1, "everything must still be in the Trash")
+        self.assertTrue(os.path.exists(self.h(".Trash", os.path.basename(a), "older")))
+
+    def test_changed_after_search(self):
+        a, b, c, d, e = (self.h("DEV", x) for x in ("new", "edited", "movedin", "swapped", "samename"))
+        for p in (a, b, c, d, e):
+            self.write(p + "/sub/f")
+        other = self.write(self.h("other/letter.txt"))
+        self.scanned()
+        r = self.req(a, b, c, d, e)
+        self.write(a + "/sub/later")
+        with open(b + "/sub/f", "ab") as f:
+            f.write(b"x")
+        os.rename(os.path.dirname(other), c + "/sub/other")
+        os.rename(d, d + "2")
+        self.write(d + "/sub/f")
+        self.write(e + "/sub/.DS_Store")
+        self.write(e + "/sub/deeper/new")
+        for mode in ("preview", "live"):
+            got = self.why(self.run_engine("trash-found", mode, r))
+            self.assertEqual({p: w[:8] for p, w in got.items()}, dict.fromkeys((a, b, c, d, e), "Hat sich"))
+        self.assertTrue(all(os.path.exists(p + "/sub") for p in (a, b, c, d, e)))
+
+    def test_in_use(self):
+        a, b, c = self.h("DEV/spä 🫩 ß"), self.h("DEV/cwd"), self.h("DEV/spä")
+        f = self.write(a + "/model.part")
+        self.write(b + "/sub/f")
+        self.write(c + "/f")
+        self.scanned()
+        r = self.req(a, b, c)
+        with open(f) as h, subprocess.Popen(["/bin/sleep", "120"], cwd=b + "/sub") as p, subprocess.Popen(["/usr/bin/tail", "-f", f], stdout=subprocess.DEVNULL) as t:
+            try:
+                got = self.run_engine("trash-found", "live", r)
+            finally:
+                p.kill()
+                t.kill()
+        self.assertEqual(self.results(got), {a: "skipped", b: "skipped", c: "removed"})
+        self.assertIn("benutzt", self.why(got)[a])
+        self.assertIn("sleep", self.why(got)[b])
+        self.assertTrue(os.path.exists(f))
+
+    def test_refuses(self):
+        """Folders no name search may ever move, whatever the request says."""
+        L = "Library/"
+        bad = [self.h(x) for x in ("Documents", "Downloads", "Library", L + "Caches", L + "Application Support", L + "Containers", ".Trash", ".ssh", ".config", ".cache",
+                                   L + "Caches/com.apple.Safari", L + "Containers/com.apple.mail", L + "Mail/V10", L + "Messages/x", L + "Keychains/k", L + "Mobile Documents/x",
+                                   L + "CloudStorage/Dropbox", "Pictures/P.photoslibrary", L + "Application Support/MobileSync", L + "Application Support/MobileSync/Backup", L + "Application Support/AddressBook",
+                                   L + "Application Support/CallHistoryDB", L + "HomeKit/x", L + "Reminders/x", L + "Preferences/ByHost", L + "Application Support/1Password", ".codex", ".gemini",
+                                   "Pictures/P.photoslibrary/database", "Applications/A.app/Contents", ".Trash/old", ".ssh/keys")]
+        out = os.path.join(self.box, "outside")
+        for p in bad + [out]:
+            self.write(p + "/f")
+        target = self.h("DEV/real")
+        self.write(target + "/f")
+        link = self.h("DEV/link")
+        os.symlink(target, link)
+        escape = self.h("DEV/escape")
+        os.symlink(self.box, escape)
+        self.scanned()
+        extra = [out, self.home, link, escape + "/outside", self.h("DEV/../Documents"), self.h("documents"), self.h("DEV/none")]
+        r = self.req(*bad, *extra[:-1]) + [extra[-1], "1:2:3@4@1"]
+        r += [target, self.fid(target).split("@")[0]]  # no search time
+        before = self.tree()
+        for mode in ("preview", "live"):
+            got = self.run_engine("trash-found", mode, r)
+            self.assertEqual(self.results(got), dict.fromkeys(bad + extra + [target], "skipped"))
+            self.assertFalse([p for p, w in self.why(got).items() if w.startswith("Hat sich") and p != target], "refused by accident")
+        self.assertEqual(self.tree(), before)
+        self.assertTrue(os.path.exists(out + "/f"))
+
+    def test_contents_decide(self):
+        """What lies inside counts, not only the name of the picked folder."""
+        lib, mv, lock = self.h("Pictures/ComfyUI"), self.h("DEV/movedin"), self.h("DEV/locked")
+        self.write(lib + "/Sub/Mein.photoslibrary/db")
+        self.write(mv + "/f")
+        self.write(self.h("Documents/Briefe/brief.txt"))
+        self.write(lock + "/zu/f")
+        os.chmod(lock + "/zu", 0)
+        free = [self.h(x) for x in ("DEV/network-tool", "DEV/Cursor", "DEV/balloon-game", "Library/Application Support/Ollama", "Library/Containers/com.divamgupta.diffusionbee")]
+        for p in free:
+            self.write(p + "/f")
+        self.scanned()
+        r = self.req(lib, mv, lock, *free)
+        os.rename(self.h("Documents/Briefe"), mv + "/Briefe")
+        self.write(mv + "/Briefe/.DS_Store")
+        self.write(mv + "/.DS_Store")
+        got = self.run_engine("trash-found", "live", r)
+        os.chmod(lock + "/zu", 0o755)
+        self.assertEqual(self.results(got), {lib: "skipped", mv: "skipped", lock: "skipped", **dict.fromkeys(free, "removed")})
+        w = self.why(got)
+        self.assertTrue(w[lib].startswith("Enthält eine Fotos") and w[mv].startswith("Hat sich") and w[lock].startswith("Teile davon"), w)
+
+    def test_own_whitelist_wins(self):
+        a, b = self.h("DEV/keep"), self.h(".ollama")
+        self.write(a + "/sub/f")
+        self.write(b + "/models/m")
+        self.scanned()
+        r = self.req(a, b)
+        self.assertEqual(self.results(self.run_engine("trash-found", "preview", r)), {a: "would", b: "would"})
+        self.write(self.h(".config/mole/whitelist"), (a + "/sub\n").encode())
+        self.assertEqual(self.results(self.run_engine("trash-found", "live", r)), {a: "skipped", b: "removed"})
+
+    def test_never_itself(self):
+        """The folder that holds the engine is outside this home, so ask the gate by copy."""
+        root = self.h("DEV/purge")
+        repo = os.path.join(HERE, "..", "..", "..")
+        for d in ("bin", "lib"):
+            shutil.copytree(os.path.join(repo, d), os.path.join(root, d))
+        shutil.copy(os.path.join(repo, "mole"), root)
+        shutil.copytree(os.path.join(HERE, ".."), root + "/app/engine", ignore=shutil.ignore_patterns("tests"))
+        self.scanned()
+        global ENGINE
+        was, ENGINE = ENGINE, root + "/app/engine/purge-engine.sh"
+        try:
+            got = self.why(self.run_engine("trash-found", "live", self.req(self.h("DEV"), root)))
+            self.assertEqual(set(got.values()), {"Darin liegt Purge selbst"})
+        finally:
+            ENGINE = was
+        self.assertTrue(os.path.exists(root + "/lib"))
+
+
 class Apps(Box):
     ID = "org.purgefixture.qz7"
 

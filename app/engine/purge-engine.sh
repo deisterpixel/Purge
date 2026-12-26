@@ -50,7 +50,7 @@ export PATH="$PE_HERE/shims:$PATH" HOMEBREW_NO_AUTO_UPDATE=1
 
 # Removal commands honour the mode; every other command is a dry run.
 case "$PE_CMD" in
-    remove-* | uninstall | trash) PE_ACT=true ;;
+    remove-* | uninstall | trash | trash-found) PE_ACT=true ;;
     *)
         PE_ACT=false
         PE_MODE=preview
@@ -1078,6 +1078,187 @@ case "$PE_CMD" in
                 if [[ $pe_rc -eq 0 ]]; then
                     pe_result "$pe_p" would "$((pe_kb * 1024))" ""
                 else pe_result "$pe_p" skipped 0 "Mole schützt diese Datei"; fi
+            elif [[ $pe_rc -eq 0 ]] && ! pe_exists "$pe_p"; then
+                printf '%s\n' "$pe_kb" >> "$PE_REMOVED"
+                pe_result "$pe_p" removed "$((pe_kb * 1024))" ""
+            else
+                pe_result "$pe_p" failed 0 "Konnte nicht in den Papierkorb gelegt werden"
+            fi
+        done
+        log_operation_session_end analyze
+        pe_emit end ok
+        ;;
+
+    # ------------------------------ Folders and files picked in the name search
+    # The user chose each one by hand after a search by name, so Mole has no scan
+    # to confirm it. These gates stand in for that. Everything goes to the Trash.
+    # Identity: device:inode:mtime@start of the search@number of entries.
+    trash-found)
+        # shellcheck source=/dev/null
+        source "$PE_ROOT/lib/core/common.sh"
+        pe_no_admin
+        pe_need mole_delete validate_path_for_deletion should_protect_path mole_deletion_identity \
+            _mole_path_is_within_existing_root mole_ascii_lowercase is_path_whitelisted
+        load_mole_whitelist || pe_die "Die Schutzliste ist nicht lesbar."
+        # Without a list of their own, Mole's convenience defaults (such as model
+        # folders) must not veto an explicit choice. Its safety entries still do.
+        [[ -e "$HOME/.config/mole/whitelist" ]] || WHITELIST_PATTERNS=(${SAFETY_WHITELIST_PATTERNS[@]+"${SAFETY_WHITELIST_PATTERNS[@]}"})
+        # Like Mole's uninstall: the name patterns of the automatic cleanup would keep
+        # leftovers such as "Ollama" for ever, and any project called "network-tool".
+        export MOLE_CURRENT_COMMAND=analyze MOLE_DELETE_MODE=trash MOLE_UNINSTALL_MODE=1
+        pe_wrap_trash
+        pe_wrap_session_end
+        pe_home=$(cd -P "$HOME" && pwd -P)
+        mole_ascii_lowercase pe_lhome "$pe_home"
+        mole_ascii_lowercase pe_lroot "$PE_ROOT"
+
+        pe_found_gate() { # sets PE_REAL and PE_WHY
+            local p="$1" parent lp rel
+            PE_WHY="Ungültiger Pfad"
+            [[ "$p" == /* && "$p" != */ && "$p" != *//* && "$p" != *\\* && ! "$p" =~ [[:cntrl:]] && ! "$p" =~ (^|/)\.\.?(/|$) ]] || return 1
+            PE_WHY="Nicht mehr da"
+            [[ ! -L "$p" ]] && [[ -d "$p" || -f "$p" ]] || return 1
+            parent=$(cd -P "${p%/*}/" 2> /dev/null && pwd -P) || return 1
+            PE_REAL="$parent/${p##*/}"
+            mole_ascii_lowercase lp "$PE_REAL"
+            PE_WHY="Liegt nicht in deinem Benutzerordner"
+            [[ "$lp" == "$pe_lhome"/?* ]] || return 1
+            rel="${lp#"$pe_lhome"/}"
+            PE_WHY="Liegt schon im Papierkorb"
+            [[ "$rel" != .trash/* ]] || return 1
+            PE_WHY="Gehört zu einer App. Entferne die ganze App"
+            [[ "$rel" != *.app/* ]] || return 1
+            PE_WHY="Das ist ein Standardordner von macOS"
+            case "$rel" in
+                .trash | applications | desktop | documents | downloads | library | movies | music | pictures | public | sites | \
+                    .cache | .config | .local | .local/bin | .local/lib | .local/share | .local/state | \
+                    .ssh | .ssh/* | .gnupg | .gnupg/* | .aws | .aws/* | .kube | .kube/* | .password-store | .password-store/* | \
+                    .zsh* | .bash* | .profile | .gitconfig | .netrc | .cfusertextencoding) return 1 ;;
+                library/*/*) ;;
+                library/*) return 1 ;; # Caches, Containers, Preferences and so on
+            esac
+            PE_WHY="Gehört zu macOS oder enthält persönliche Daten"
+            case "$rel" in
+                library/*/com.apple.* | library/*/group.com.apple.* | library/*/*.com.apple.* | library/accounts/* | library/calendars/* | \
+                    library/cloudstorage/* | library/contacts/* | library/cookies/* | library/keychains/* | library/mail/* | library/messages/* | \
+                    "library/mobile documents/"* | library/photos/* | library/safari/* | \
+                    "library/application support/"mobilesync* | "library/application support/"addressbook* | "library/application support/"callhistory* | \
+                    "library/application support/"knowledge* | "library/application support/"clouddocs* | "library/application support/"icloud* | \
+                    library/homekit/* | library/reminders/* | library/identityservices/* | library/passes/* | library/sharing/* | library/biome/* | \
+                    library/suggestions/* | library/metadata/* | library/personalizationportrait/* | library/finance/* | library/trial/* | \
+                    library/preferences/byhost | library/preferences/byhost/* | library/preferences/.globalpreferences* | \
+                    library/*1password* | library/*agilebits* | library/*bitwarden* | library/*keepass* | library/*lastpass* | library/*dashlane* | \
+                    *.photoslibrary | *.photoslibrary/* | *.musiclibrary | *.musiclibrary/* | *.tvlibrary | *.tvlibrary/*) return 1 ;;
+            esac
+            PE_WHY="Enthält Anmeldungen und Gesprächsverläufe"
+            case "$rel" in .claude | .codex | .gemini | .grok) return 1 ;; esac
+            PE_WHY="Darin liegt Purge selbst"
+            [[ "$pe_lroot" != "$lp" && "$pe_lroot" != "$lp"/* ]] || return 1
+            PE_WHY="Gehört einem anderen Benutzer"
+            [[ -O "$p" ]] || return 1
+            PE_WHY="Liegt auf einem anderen Laufwerk"
+            [[ "$("$STAT_BSD" -f %d "$p")" == "$("$STAT_BSD" -f %d "$pe_home")" ]] || return 1
+            PE_WHY="Mole schützt das"
+            ! is_path_whitelisted "$p" && ! is_path_whitelisted "$PE_REAL" || return 1
+            ! should_protect_path "$p" && ! should_protect_path "$PE_REAL" || return 1
+            validate_path_for_deletion "$p" || return 1
+            PE_WHY=""
+        }
+        # A program that works in the folder would write on inside the Trash, or
+        # break. Not knowing counts as in use.
+        pe_in_use() {
+            local who rc=0
+            PE_WHY="Es ließ sich nicht prüfen, ob gerade etwas darauf zugreift"
+            # In the C locale every byte above 127 comes as \xNN, so names compare exactly.
+            LC_ALL=C run_with_timeout 30 /usr/sbin/lsof -nP -w -u "$EUID" -Fpcn > "$PE_TMP/open" 2> /dev/null < /dev/null || rc=$?
+            # lsof ends with 1 when a process went away meanwhile; its list is still whole.
+            [[ $rc -le 1 && -s "$PE_TMP/open" ]] || return 0
+            who=$(PE_REAL="$PE_REAL" LC_ALL=C /usr/bin/awk '
+                BEGIN {
+                    for (i = 128; i < 256; i++) hex[sprintf("%c", i)] = sprintf("\\x%02x", i)
+                    s = ENVIRON["PE_REAL"]
+                    for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); d = d (c in hex ? hex[c] : c) }
+                    c = ""
+                }
+                /^c/ { c = substr($0, 2) }
+                /^n/ { n = substr($0, 2); if (n == d || index(n, d "/") == 1) { print c; exit } }' "$PE_TMP/open") || return 0
+            [[ -n "$who" ]] || return 1
+            PE_WHY="Wird gerade von „${who}“ benutzt. Beende das zuerst"
+        }
+        # Nothing in it may be newer than the search, and nothing may have come or
+        # gone: a folder moved in keeps the old times of its files. Finder's
+        # .DS_Store is no change, the search offers to show each folder in Finder.
+        pe_tree_changed() { # path epoch entries; sets PE_WHY
+            local stamp f n
+            PE_WHY="Hat sich seit der Suche geändert. Suche noch einmal"
+            [[ "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] || return 0
+            stamp=$(date -u -r "$2" '+%Y-%m-%d %H:%M:%S UTC') || return 0
+            if ! run_with_timeout 120 /usr/bin/find -x "$1" ! -name .DS_Store -print0 > "$PE_TMP/tree" 2> /dev/null < /dev/null ||
+                ! run_with_timeout 120 /usr/bin/find -x "$1" -newerct "$stamp" ! -name .DS_Store -print0 > "$PE_TMP/newer" 2> /dev/null < /dev/null; then
+                PE_WHY="Teile davon sind nicht lesbar. Prüfe die Rechte oder gib Purge Festplattenvollzugriff"
+                return 0
+            fi
+            n=$(LC_ALL=C /usr/bin/tr -dc '\0' < "$PE_TMP/tree" | /usr/bin/wc -c) || return 0
+            [[ $((n)) -eq "$3" ]] || return 0
+            while IFS= read -r -d '' f; do
+                [[ -d "$f" && ! -L "$f" && -f "$f/.DS_Store" ]] || return 0
+                [[ -n "$(/usr/bin/find "$f/.DS_Store" -newerct "$stamp" 2> /dev/null)" ]] || return 0
+            done < "$PE_TMP/newer"
+            return 1
+        }
+        pe_holds_library() { # photos and the like must not leave inside another folder
+            local hit
+            [[ -d "$1" ]] || return 1
+            hit=$(run_with_timeout 60 /usr/bin/find -x "$1" -type d \( -iname '*.photoslibrary' -o -iname '*.musiclibrary' -o -iname '*.tvlibrary' \) -print -quit 2> /dev/null < /dev/null) || return 0
+            [[ -n "$hit" ]]
+        }
+        log_operation_session_start analyze
+        trap 'pe_flush; log_operation_session_end analyze 0 0; exit 143' INT TERM
+        for ((pe_n = 0; pe_n < ${#PE_PATHS[@]}; pe_n++)); do
+            pe_p="${PE_PATHS[pe_n]}"
+            pe_id="${PE_IDS[pe_n]}"
+            pe_emit progress "$pe_p"
+            pe_check_cancel
+            if ! pe_found_gate "$pe_p"; then
+                pe_result "$pe_p" skipped 0 "$PE_WHY"
+                continue
+            fi
+            pe_now=$(mole_deletion_identity "$pe_p") || pe_now=""
+            IFS=@ read -r pe_was pe_since pe_count pe_more <<< "$pe_id"
+            pe_same=false
+            if [[ -n "$pe_now" && -n "$pe_count" && -z "$pe_more" ]]; then
+                # .DS_Store touches a folder's own time, so there only the tree check counts.
+                if [[ -d "$pe_p" ]]; then
+                    [[ "${pe_now%:*}" == "${pe_was%:*}" ]] && pe_same=true
+                else [[ "$pe_now" == "$pe_was" ]] && pe_same=true; fi
+            fi
+            PE_WHY="Hat sich seit der Suche geändert. Suche noch einmal"
+            if [[ "$pe_same" != true ]] || pe_tree_changed "$pe_p" "$pe_since" "$pe_count"; then
+                # The usual cause is a running program; naming it helps more.
+                pe_why="$PE_WHY"
+                [[ "$pe_same" == true ]] && pe_in_use && [[ "$PE_WHY" == Wird* ]] && pe_why="$PE_WHY"
+                pe_result "$pe_p" skipped 0 "$pe_why"
+                continue
+            fi
+            if pe_holds_library "$pe_p"; then
+                pe_result "$pe_p" skipped 0 "Enthält eine Fotos-, Musik- oder TV-Mediathek"
+                continue
+            fi
+            pe_kb=$(get_path_size_kb "$pe_p") || pe_kb=0
+            [[ "$pe_kb" =~ ^[0-9]+$ ]] || pe_kb=0
+            if pe_in_use; then # last, as close to the move as possible
+                pe_result "$pe_p" skipped 0 "$PE_WHY"
+                continue
+            fi
+            pe_rc=0
+            pe_check_cancel
+            pe_fly "$pe_p" "$pe_kb"
+            mole_delete "$pe_p" false "$pe_now" || pe_rc=$?
+            [[ $pe_rc -lt 128 ]] || exit "$pe_rc"
+            if [[ "$PE_MODE" == preview ]]; then
+                if [[ $pe_rc -eq 0 ]]; then
+                    pe_result "$pe_p" would "$((pe_kb * 1024))" ""
+                else pe_result "$pe_p" skipped 0 "Mole schützt das"; fi
             elif [[ $pe_rc -eq 0 ]] && ! pe_exists "$pe_p"; then
                 printf '%s\n' "$pe_kb" >> "$PE_REMOVED"
                 pe_result "$pe_p" removed "$((pe_kb * 1024))" ""

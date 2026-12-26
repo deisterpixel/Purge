@@ -4,13 +4,13 @@ import PurgeCore
 import SwiftUI
 
 enum Area: String, CaseIterable, Identifiable {
-    case clean, apps, map, log
+    case clean, apps, find, map, log
     var id: String { rawValue }
     var title: String {
-        switch self { case .clean: "Aufräumen"; case .apps: "Ungenutzte Apps"; case .map: "Speicher ansehen"; case .log: "Verlauf" }
+        switch self { case .clean: "Aufräumen"; case .apps: "Ungenutzte Apps"; case .find: "Suchen & entfernen"; case .map: "Speicher ansehen"; case .log: "Verlauf" }
     }
     var symbol: String {
-        switch self { case .clean: "sparkles"; case .apps: "square.grid.2x2"; case .map: "chart.pie"; case .log: "clock" }
+        switch self { case .clean: "sparkles"; case .apps: "square.grid.2x2"; case .find: "magnifyingglass"; case .map: "chart.pie"; case .log: "clock" }
     }
 }
 
@@ -20,14 +20,24 @@ enum Job {
     case clean([CleanItem])
     case uninstall([UninstallPlan])
     case trash([BigFile])
+    /// Installed apps with their files, plus folders and files from the name search.
+    /// Held items were ticked too, but stay where they are.
+    case found([UninstallPlan], [FoundItem], held: [HeldItem])
 
     var confirmed: [(path: String, bytes: Int64)] {
         switch self {
         case .clean(let l): l.map { ($0.path, $0.bytes) }
         case .uninstall(let p): p.filter { $0.refusal == nil }.flatMap { $0.removed.map { ($0.path, $0.bytes) } }
+        case .found(let p, let f, _): Job.uninstall(p).confirmed + f.map { ($0.path, $0.bytes) }
         case .trash(let f): f.map { ($0.path, $0.bytes) }
         }
     }
+}
+
+struct HeldItem: Identifiable {
+    let item: FoundItem
+    let reason: String
+    var id: String { item.path }
 }
 
 struct Report {
@@ -78,6 +88,16 @@ final class AppModel {
     var query = ""
     var onlyUnused = true
 
+    var findText = ""
+    /// The search on screen, not what is being typed.
+    var findQuery: NameQuery?
+    var finding = false
+    var findProgress = ""
+    var findResult: NameSearchResult?
+    var findItems: [FoundItem] = []
+    var findPicked: Set<String> = []
+    var findError: String?
+
     var scan: DiskScanResult?
     /// Where the map is: a folder, or the small entries of one (level above 0).
     struct Place: Equatable {
@@ -110,6 +130,7 @@ final class AppModel {
     private var job: Task<Void, Never>?
     private var scanTask: Task<Void, Never>?
     private var mapTask: Task<Void, Never>?
+    private var findTask: Task<Void, Never>?
 
     init(engine: Engine?) { self.engine = engine }
 
@@ -238,6 +259,80 @@ final class AppModel {
         }
     }
 
+    // MARK: Search by name
+
+    func startFind() {
+        guard !finding, let q = NameQuery(findText) else { return }
+        finding = true; findQuery = q; findResult = nil; findItems = []; findPicked = []; findError = nil; findProgress = ""
+        loadApps(force: true) // an app may have come or gone since the last search
+        let home = NSHomeDirectory(), flag = StopFlag()
+        findTask = Task {
+            let r = await withTaskCancellationHandler {
+                await Task.detached(priority: .userInitiated) {
+                    NameSearch.run(q, home: home, isCancelled: { flag.isSet }) { _, p in Task { @MainActor in self.findProgress = p } }
+                }.value
+            } onCancel: { flag.set() }
+            if let r { findResult = r; findItems = r.items } else if Task.isCancelled { findQuery = nil } else { findError = "Dein Benutzerordner konnte nicht gelesen werden." }
+            finding = false
+        }
+    }
+    func cancelFind() { findTask?.cancel() }
+    var foundApps: [InstalledApp] {
+        guard let q = findQuery else { return [] }
+        return apps.filter { q.matches($0.name) || q.matches($0.bundleID) || q.matches((($0.path as NSString).lastPathComponent as NSString).deletingPathExtension) }.sorted { $0.bytes > $1.bytes }
+    }
+    /// Without what the app list already covers.
+    var foundItems: [FoundItem] {
+        let own = Set(foundApps.map(\.path))
+        return findItems.filter { !own.contains($0.path) }
+    }
+    var pickedFoundApps: [InstalledApp] { foundApps.filter { findPicked.contains($0.id) } }
+    var pickedFoundItems: [FoundItem] { foundItems.filter { findPicked.contains($0.id) } }
+    /// Until the app list is there, an installed app would look like a plain folder.
+    var findReady: Bool { !finding && !appsLoading }
+    var pickedFoundBytes: Int64 {
+        let apps = pickedFoundApps
+        return apps.reduce(0) { $0 + $1.bytes } + pickedFoundItems.filter { i in !apps.contains { $0.path.hasPrefix(i.path + "/") } }.reduce(0) { $0 + $1.bytes }
+    }
+
+    func planFound() {
+        guard let engine, findReady else { return }
+        let list = pickedFoundApps, items = pickedFoundItems
+        guard !list.isEmpty || !items.isEmpty else { return }
+        guard !list.isEmpty else { stage = .confirm(.found([], items, held: [])); return }
+        stage = .planning; progressText = "Zugehörige Dateien werden gesucht"
+        job = Task {
+            do {
+                let plans = Self.markRunning(try await engine.uninstallPlans(list) { t in Task { @MainActor in self.progressText = t } })
+                guard !Task.isCancelled else { stage = nil; return }
+                let s = Self.sort(items, with: plans)
+                stage = .confirm(.found(plans, s.go, held: s.held))
+            } catch is CancellationError { stage = nil } catch {
+                stage = .report(Report(mode: mode, toTrash: true, error: error.localizedDescription))
+            }
+        }
+    }
+    /// Splits the ticked items: some are part of an app's plan already, some must
+    /// wait because the app itself stays or changes in the same run.
+    static func sort(_ items: [FoundItem], with plans: [UninstallPlan]) -> (go: [FoundItem], held: [HeldItem]) {
+        func inside(_ a: String, _ b: String) -> Bool { a == b || a.hasPrefix(b + "/") }
+        var go: [FoundItem] = [], held: [HeldItem] = []
+        next: for i in items {
+            for p in plans {
+                let goes = p.refusal == nil && !p.running
+                if goes, p.removed.contains(where: { inside(i.path, $0.path) }) { continue next }
+                if goes, p.removed.contains(where: { inside($0.path, i.path) }) {
+                    held.append(HeldItem(item: i, reason: "Enthält Teile von \(p.name). Suche danach noch einmal, um den Rest zu entfernen")); continue next
+                }
+                if !goes, ([p.appPath] + p.entries.map(\.path)).contains(where: { inside(i.path, $0) || inside($0, i.path) }) {
+                    held.append(HeldItem(item: i, reason: p.running ? "\(p.name) läuft noch" : "\(p.name) bleibt, also auch diese Daten")); continue next
+                }
+            }
+            go.append(i)
+        }
+        return (go, held)
+    }
+
     // MARK: Map
 
     func startMap() {
@@ -283,8 +378,9 @@ final class AppModel {
         let count: Int, toTrash: Bool
         switch jobToRun {
         case .clean(let l): count = l.count; toTrash = false
-        case .uninstall(let p): count = p.filter { $0.refusal == nil && !$0.running }.reduce(0) { $0 + $1.removed.count }; toTrash = true
+        case .uninstall(let p): count = p.filter { $0.refusal == nil }.reduce(0) { $0 + $1.removed.count }; toTrash = true
         case .trash(let f): count = f.count; toTrash = true
+        case .found(let p, let f, let h): count = p.filter { $0.refusal == nil }.reduce(0) { $0 + $1.removed.count } + f.count + h.count; toTrash = true
         }
         var report = Report(mode: mode, toTrash: toTrash, freeBefore: VolumeSpace.current()?.free ?? 0)
         let title = mode == .preview ? "Vorschau läuft" : toTrash ? "Wird in den Papierkorb gelegt" : "Wird aufgeräumt"
@@ -306,6 +402,19 @@ final class AppModel {
                         try await engine.remove(list, source: s, mode: mode, progress: tell, onResult: got)
                     }
                 case .uninstall(let plans): try await engine.uninstall(Self.markRunning(plans), mode: mode, progress: tell, onResult: got)
+                case .found(let plans, let items, let held):
+                    var go = items
+                    held.forEach { got(RemovalResult(path: $0.item.path, status: .skipped, bytes: 0, reason: $0.reason)) }
+                    if !plans.isEmpty {
+                        let fresh = Self.markRunning(plans)
+                        try await engine.uninstall(fresh, mode: mode, progress: tell, onResult: got)
+                        // An app that stayed keeps its data, whatever the reason was.
+                        let gone = Set(box.all.filter { $0.status == .removed || $0.status == .would }.map(\.path))
+                        let late = Self.sort(items, with: fresh.filter { !gone.contains($0.appPath) }.map { var p = $0; if p.refusal == nil, !p.running { p.refusal = "blieb" }; return p })
+                        go = late.go
+                        late.held.forEach { got(RemovalResult(path: $0.item.path, status: .skipped, bytes: 0, reason: $0.reason)) }
+                    }
+                    try await engine.trashFound(go, mode: mode, progress: tell, onResult: got)
                 case .trash(let files): try await engine.trash(files, mode: mode, onResult: got)
                 }
             } catch is CancellationError { report.cancelled = true } catch { report.error = error.localizedDescription }
@@ -330,11 +439,16 @@ final class AppModel {
         case .uninstall:
             apps.removeAll { gone.contains($0.path) }
             appSelection.subtract(gone)
+        case .found:
+            apps.removeAll { gone.contains($0.path) }
+            appSelection.subtract(gone)
         case .trash(let files):
             hiddenFiles.formUnion(gone); fileSelection.subtract(gone)
             if let root = scan?.root { for f in files where gone.contains(f.path) { DiskScanner.moveToTrash(path: f.path, bytes: f.bytes, in: root) } }
             mapVersion += 1
         }
+        findItems.removeAll { i in gone.contains { i.path == $0 || i.path.hasPrefix($0 + "/") } }
+        findPicked.subtract(gone)
         loadHistory()
     }
 
@@ -359,4 +473,11 @@ final class CancelFlag: @unchecked Sendable {
     static func shared(new: Bool) -> CancelFlag { lock.lock(); defer { lock.unlock() }; if new { current = CancelFlag() }; return current }
     func set() { Self.lock.lock(); value = true; Self.lock.unlock() }
     var isSet: Bool { Self.lock.lock(); defer { Self.lock.unlock() }; return value }
+}
+
+/// One per search, unlike `CancelFlag`, which the map shares.
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock(); private var value = false
+    func set() { lock.lock(); value = true; lock.unlock() }
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
 }

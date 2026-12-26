@@ -43,6 +43,7 @@ struct RootView: View {
                     switch model.area {
                     case .clean: CleanView()
                     case .apps: AppsView()
+                    case .find: FindView()
                     case .map: MapView()
                     case .log: LogView()
                     }

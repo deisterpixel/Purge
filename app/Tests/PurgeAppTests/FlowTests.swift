@@ -89,7 +89,7 @@ private let box = ProcessInfo.processInfo.environment["PURGE_FLOW_BOX"]
         #expect(m.trail.last?.level == 1 && m.bigFiles.isEmpty)
         try shot(RootView(), m, "9-sonstiges", CGSize(width: 1240, height: 1500))
         m.goBack(); m.goBack()
-        #expect(m.trail == root && m.bigFiles.count == 3)
+        #expect(m.trail == root && m.bigFiles.count == 4)
         m.openFolder(try #require(m.folder?.children.first { $0.name == "Movies" }))
         #expect(m.bigFiles.map(\.name) == ["Urlaub.mov", "Interview.mov"], "only files of the open folder")
         m.goBack()
@@ -98,5 +98,51 @@ private let box = ProcessInfo.processInfo.environment["PURGE_FLOW_BOX"]
         #expect(m.historyError == nil, "\(m.historyError ?? "")")
         #expect(m.history.count == 2 || m.history.count == 1, "\(m.history)")
         try shot(RootView(), m, "7-verlauf", CGSize(width: 1240, height: 700))
+
+        // Search by name: a folder that was never an app, previewed, then moved.
+        m.stage = nil; m.mode = .preview; m.area = .find
+        try shot(RootView(), m, "10-suche-leer", CGSize(width: 1240, height: 800))
+        m.findText = "stable diffusion"
+        m.startFind()
+        try await wait("find") { m.findReady }
+        let comfy = home + "/DEV/LLM/ComfyUI", support = home + "/Library/Application Support/ComfyUI"
+        #expect(m.foundItems.map(\.path) == [comfy, support], "\(m.foundItems)")
+        #expect(m.findPicked.isEmpty, "nothing is ticked for the user")
+        m.findPicked = [comfy]
+        try shot(RootView(), m, "11-suche", CGSize(width: 1240, height: 800))
+        m.planFound()
+        guard case .confirm(let job) = m.stage else { Issue.record("no dialog"); return }
+        try shot(StageSheet(), m, "12-dialog-suche", sheet)
+        m.run(job)
+        try await wait("find preview") { report(m) != nil }
+        #expect(report(m)?.good.map(\.path) == [comfy] && fm.fileExists(atPath: comfy), "\(String(describing: report(m)))")
+        m.stage = nil; m.mode = .live
+        m.run(job)
+        try await wait("find live") { report(m) != nil }
+        #expect(report(m)?.good.map(\.path) == [comfy], "\(String(describing: report(m)))")
+        #expect(!fm.fileExists(atPath: comfy) && fm.fileExists(atPath: home + "/.Trash/ComfyUI/models/sd.safetensors") && fm.fileExists(atPath: support + "/state.db"))
+        #expect(m.foundItems.map(\.path) == [support])
+        try shot(StageSheet(), m, "13-bericht-suche", sheet)
+    }
+}
+
+/// Which ticked items go, and which wait, when an app is part of the same job.
+@MainActor @Suite struct FoundSortTests {
+    private func plan(running: Bool = false, refusal: String? = nil) -> UninstallPlan {
+        UninstallPlan(appPath: "/h/Applications/SD/Bee.app", name: "Bee", entries: [
+            .init(kind: .app, path: "/h/Applications/SD/Bee.app", bytes: 1), .init(kind: .leftover, path: "/h/Library/Caches/bee", bytes: 1),
+            .init(kind: .personal, path: "/h/Library/Application Support/Bee", bytes: 1)], running: running, refusal: refusal, identity: "i")
+    }
+    private func item(_ p: String) -> FoundItem { FoundItem(path: p, kind: .folder, bytes: 1) }
+
+    @Test func splits() {
+        let personal = item("/h/Library/Application Support/Bee"), cache = item("/h/Library/Caches/bee/x"), parent = item("/h/Applications/SD"), other = item("/h/DEV/Bee")
+        let all = [personal, cache, parent, other]
+        let ok = AppModel.sort(all, with: [plan()])
+        #expect(ok.go == [personal, other] && ok.held.map(\.id) == [parent.path], "the cache goes with the app")
+        for p in [plan(running: true), plan(refusal: "nein")] {
+            let s = AppModel.sort(all, with: [p])
+            #expect(s.go == [other] && s.held.count == 3, "an app that stays keeps its data")
+        }
     }
 }
