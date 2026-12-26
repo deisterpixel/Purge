@@ -108,13 +108,14 @@ struct MapView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Wo dein Speicher steckt").font(.head(34)).accessibilityAddTraits(.isHeader)
             HStack(spacing: 12) {
-                if let f = model.folder, let up = f.parent {
-                    Button { model.folder = up } label: { Label("Zurück", systemImage: "arrow.left") }.buttonStyle(QuietButton()).keyboardShortcut("[", modifiers: .command)
+                if model.trail.count > 1 {
+                    Button { model.goBack() } label: { Label("Zurück", systemImage: "arrow.left") }.buttonStyle(QuietButton()).keyboardShortcut("[", modifiers: .command)
                 }
-                if let f = model.folder, let s = model.scan {
-                    Text(Format.tilde(f.path)).font(.mono(14)).lineLimit(1).truncationMode(.middle)
+                if let f = model.folder, let s = model.scan, let slice = model.slice, let place = model.trail.last {
+                    Text(Format.tilde(f.path) + (place.level > 0 ? " › Sonstiges" : "")).font(.mono(14)).lineLimit(1).truncationMode(.middle)
                         .padding(.horizontal, 10).padding(.vertical, 5).overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line) }
-                    Text("\(Format.bytes(f.bytes)), \(Format.count(f.fileCount)) Dateien, Scan \(Format.number(s.seconds, digits: 1)) s").font(.mono(13)).foregroundStyle(Theme.muted)
+                    Text(place.level > 0 ? "\(Format.bytes(slice.bytes)) von \(Format.bytes(f.bytes)), \(Format.plural(slice.entries.count, "Eintrag", "Einträge"))"
+                        : "\(Format.bytes(f.bytes)), \(Format.count(f.fileCount)) Dateien, Scan \(Format.number(s.seconds, digits: 1)) s").font(.mono(13)).foregroundStyle(Theme.muted)
                     Spacer()
                     Button { model.startMap() } label: { Label("Neu einlesen", systemImage: "arrow.clockwise") }.buttonStyle(QuietButton()).disabled(model.mapping)
                 } else {
@@ -140,12 +141,13 @@ struct MapView: View {
                     Button("Abbrechen") { model.cancelMap() }.buttonStyle(QuietButton())
                 }
             }
-        } else if let folder = model.folder {
-            Tiles(folder: folder).frame(height: 430).clipShape(.rect(cornerRadius: 12)).id("\(folder.path)#\(model.mapVersion)")
+        } else if let place = model.trail.last, let slice = model.slice {
+            Tiles(slice: slice).frame(height: 430).clipShape(.rect(cornerRadius: 12)).id("\(place.id)#\(model.mapVersion)")
             if let s = model.scan, s.unreadable > 0 {
                 Text("\(Format.plural(s.unreadable, "Ordner war", "Ordner waren")) nicht lesbar und \(s.unreadable == 1 ? "fehlt" : "fehlen") hier.\(model.hasFullDiskAccess ? "" : " Mit Festplattenvollzugriff sieht Purge mehr.")")
                     .font(.ui(13)).foregroundStyle(Theme.muted)
             }
+            Contents(slice: slice).id(place.id)
             files
         } else {
             if let e = model.mapError { Banner(symbol: "exclamationmark.triangle", text: e) }
@@ -170,7 +172,7 @@ struct MapView: View {
                           systemImage: model.mode == .preview ? "eye" : "trash")
                 }.buttonStyle(CoralButton()).disabled(picked.isEmpty)
             }.padding(.horizontal, 8).padding(.bottom, 12)
-            if model.bigFiles.isEmpty { Text("Keine Datei über 50 MB gefunden.").foregroundStyle(Theme.muted).padding(.horizontal, 8) }
+            if model.bigFiles.isEmpty { Text("Hier ist keine einzelne Datei über 50 MB.").foregroundStyle(Theme.muted).padding(.horizontal, 8) }
             ForEach(model.bigFiles) { f in
                 let on = model.fileSelection.contains(f.id)
                 Rectangle().fill(Theme.line).frame(height: 1)
@@ -195,18 +197,74 @@ struct MapView: View {
     }
 }
 
+/// Everything in the current place as a list, including what is too small for the map.
+private struct Contents: View {
+    @Environment(AppModel.self) private var model
+    var slice: MapSlice
+    @State private var all = false
+    private let limit = 15
+
+    var body: some View {
+        let loose = slice.bytes - slice.entries.reduce(0) { $0 + $1.bytes }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Inhalt nach Größe").font(.ui(20, .bold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text(Format.plural(slice.entries.count, "Eintrag", "Einträge")).font(.mono(13)).foregroundStyle(Theme.muted)
+            }.padding(.horizontal, 8).padding(.bottom, 12)
+            LazyVStack(spacing: 0) {
+                ForEach(all ? slice.entries[...] : slice.entries.prefix(limit)) { row($0) }
+            }
+            Rectangle().fill(Theme.line).frame(height: 1)
+            if slice.entries.count > limit {
+                Button(all ? "Weniger zeigen" : "Alle \(Format.count(slice.entries.count)) zeigen") { all.toggle() }
+                    .buttonStyle(QuietButton()).padding(.top, 14).padding(.horizontal, 8)
+            }
+            if loose > slice.bytes / 200 {
+                Text("Dazu kommen \(Format.bytes(loose)) in einzelnen kleinen Dateien direkt in diesem Ordner.")
+                    .font(.ui(13)).foregroundStyle(Theme.muted).padding(.top, 12).padding(.horizontal, 8)
+            }
+        }
+    }
+    private func row(_ n: DiskNode) -> some View {
+        let canOpen = n.isDirectory && !n.children.isEmpty
+        return VStack(spacing: 0) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack(spacing: 14) {
+                Button { model.openFolder(n) } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: n.isDirectory ? "folder" : "doc").font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.lilac).frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(n.name).font(.ui(15, .semibold)).lineLimit(1).truncationMode(.middle)
+                            if n.isDirectory { Text(Format.plural(n.fileCount, "Datei", "Dateien")).font(.ui(13)).foregroundStyle(Theme.muted) }
+                        }
+                        Spacer(minLength: 12)
+                        SegBar(fraction: Double(n.bytes) / Double(max(1, slice.entries.first?.bytes ?? 1)), color: Theme.lilac).frame(width: 110)
+                        Text(Format.bytes(n.bytes)).font(.mono(15, .bold)).frame(width: 90, alignment: .trailing)
+                        Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.muted).opacity(canOpen ? 1 : 0)
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain).allowsHitTesting(canOpen)
+                .accessibilityLabel("\(n.name), \(Format.bytes(n.bytes))")
+                Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: n.path)]) } label: { Image(systemName: "arrow.up.forward.square").frame(width: 36, height: 36) }
+                    .buttonStyle(.plain).foregroundStyle(Theme.lilac).help("Im Finder zeigen").accessibilityLabel("\(n.name) im Finder zeigen")
+            }.padding(.horizontal, 8).padding(.vertical, 6)
+        }
+    }
+}
+
 private struct Tiles: View {
     @Environment(AppModel.self) private var model
-    var folder: DiskNode
+    var slice: MapSlice
     private struct Tile: Identifiable { let id: String; let name: String; let bytes: Int64; let node: DiskNode? }
 
     private var tiles: [Tile] {
         // Small entries are summed up so every tile stays readable and the total is honest.
-        let min = max(1, folder.bytes / 90)
-        let big = folder.children.prefix(14).filter { $0.bytes >= min }
-        var t = big.map { Tile(id: $0.path, name: $0.name, bytes: $0.bytes, node: $0) }
-        let rest = folder.bytes - big.reduce(0) { $0 + $1.bytes }
-        if rest > folder.bytes / 200 { t.append(Tile(id: "rest", name: "Sonstiges", bytes: rest, node: nil)) }
+        var t = slice.shown.filter { $0.bytes > 0 }.map { Tile(id: $0.path, name: $0.name, bytes: $0.bytes, node: $0) }
+        let rest = slice.restBytes
+        if rest > slice.bytes / 200 || (slice.hidden > 0 && rest > 0) {
+            t.append(Tile(id: "rest", name: slice.hidden > 0 ? "Sonstiges (\(Format.count(slice.hidden)))" : "Kleine Dateien", bytes: rest, node: nil))
+        }
         return t.sorted { $0.bytes > $1.bytes }
     }
     var body: some View {
@@ -215,16 +273,21 @@ private struct Tiles: View {
             let rects = Treemap.layout(list.map { Double($0.bytes) }, in: CGRect(origin: .zero, size: geo.size))
             ForEach(Array(zip(list, rects).enumerated()), id: \.element.0.id) { i, pair in
                 let (t, r) = pair, shade = Theme.mapShades[min(i, Theme.mapShades.count - 1)]
-                let canOpen = t.node?.isDirectory == true && t.node?.children.isEmpty == false
-                Button { if let n = t.node { model.folder = n } } label: {
+                let canOpen = t.node.map { $0.isDirectory && !$0.children.isEmpty } ?? (slice.hidden > 0)
+                Button { if let n = t.node { model.openFolder(n) } else { model.openRest() } } label: {
                     ZStack(alignment: .topLeading) {
                         Rectangle().fill(shade.0)
                         if r.width > 74, r.height > 40 {
                             VStack(alignment: .leading, spacing: 2) {
-                                Label(t.name, systemImage: t.node?.isDirectory == false ? "doc" : "folder").font(.ui(13, .semibold)).lineLimit(1).truncationMode(.middle)
+                                Label(t.name, systemImage: t.node == nil ? "square.stack.3d.up" : t.node?.isDirectory == false ? "doc" : "folder").font(.ui(13, .semibold)).lineLimit(1).truncationMode(.middle)
                                 Text(Format.bytes(t.bytes)).font(.mono(r.width > 150 ? 18 : 12, .bold)).lineLimit(1).minimumScaleFactor(0.7)
-                                if r.height > 84 { Text(Format.percent(t.bytes, of: folder.bytes)).font(.mono(12)) }
+                                if r.height > 84 { Text(Format.percent(t.bytes, of: slice.bytes)).font(.mono(12)) }
                             }.padding(10).foregroundStyle(shade.1)
+                        } else if r.width > 46, r.height > 36 {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(t.name).font(.ui(10, .semibold)).lineLimit(1).truncationMode(.tail)
+                                Text(Format.bytes(t.bytes)).font(.mono(9, .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                            }.padding(5).foregroundStyle(shade.1)
                         }
                     }
                     .frame(width: max(0, r.width - 3), height: max(0, r.height - 3)).clipped().contentShape(.rect)

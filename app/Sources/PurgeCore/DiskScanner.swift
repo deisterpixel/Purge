@@ -34,11 +34,35 @@ public struct DiskScanResult: Sendable {
     public let seconds: Double
 }
 
+/// What the map shows of a folder. Entries too small for a tile of their own are
+/// summed up as "Sonstiges"; opening that shows them alone, one `level` deeper.
+/// Computed on demand, so it follows a file that moved to the Trash.
+public struct MapSlice {
+    /// Everything at this level, largest first.
+    public let entries: [DiskNode]
+    public let shown: ArraySlice<DiskNode>
+    public let bytes: Int64
+    public var hidden: Int { entries.count - shown.count }
+    public var restBytes: Int64 { bytes - shown.reduce(0) { $0 + $1.bytes } }
+
+    public init(of folder: DiskNode, level: Int = 0) {
+        var slice = MapSlice(folder.children.sorted { $0.bytes > $1.bytes }, folder.bytes)
+        for _ in 0..<max(0, level) where slice.hidden > 0 { slice = MapSlice(Array(slice.entries.dropFirst(slice.shown.count)), slice.restBytes) }
+        self = slice
+    }
+    private init(_ entries: [DiskNode], _ bytes: Int64) {
+        self.entries = entries; self.bytes = bytes
+        // Many small folders of equal size must not all end up in the rest.
+        let enough = entries.prefix(40).prefix { $0.bytes >= max(1, bytes / 120) }.count
+        shown = entries.prefix(max(enough, 12))
+    }
+}
+
 /// Read-only walk of one folder on one volume. Counts allocated blocks, counts a
 /// hard-linked file once, never follows symlinks and never enters another volume.
 public enum DiskScanner {
     static let keepDepth = 6
-    static let bigFileLimit = 60
+    static let bigFileLimit = 2000 // enough to list the large files of any one folder
     static let bigFileMinimum: Int64 = 50_000_000
 
     public static func scan(root: String,

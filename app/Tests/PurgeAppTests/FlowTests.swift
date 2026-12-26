@@ -73,7 +73,26 @@ private let box = ProcessInfo.processInfo.environment["PURGE_FLOW_BOX"]
         m.stage = nil; m.mode = .preview; m.area = .map
         m.startMap()
         try await wait("map") { !m.mapping }
-        try shot(RootView(), m, "6-speicher", CGSize(width: 1240, height: 1100))
+        try shot(RootView(), m, "6-speicher", CGSize(width: 1240, height: 1500))
+        let many = DiskNode(name: "www", path: home + "/www", isDirectory: true)
+        for i in 0..<137 {
+            let mb: Int = i < 4 ? 2_200 - i * 300 : 420 - i * 2
+            let path = home + "/www/projekt-\(i)"
+            let inner = DiskNode(name: "x", path: path + "/x", isDirectory: true)
+            many.children.append(DiskNode(name: "projekt-\(i)", path: path, isDirectory: true, bytes: Int64(mb) * 1_000_000, fileCount: 900, children: [inner]))
+        }
+        many.bytes = many.children.reduce(0) { $0 + $1.bytes }; many.fileCount = 123_300
+        let root = m.trail
+        m.openFolder(many)
+        try shot(RootView(), m, "8-www", CGSize(width: 1240, height: 1500))
+        m.openRest()
+        #expect(m.trail.last?.level == 1 && m.bigFiles.isEmpty)
+        try shot(RootView(), m, "9-sonstiges", CGSize(width: 1240, height: 1500))
+        m.goBack(); m.goBack()
+        #expect(m.trail == root && m.bigFiles.count == 3)
+        m.openFolder(try #require(m.folder?.children.first { $0.name == "Movies" }))
+        #expect(m.bigFiles.map(\.name) == ["Urlaub.mov", "Interview.mov"], "only files of the open folder")
+        m.goBack()
         m.area = .log
         try await wait("history", 15) { !m.history.isEmpty || m.historyError != nil }
         #expect(m.historyError == nil, "\(m.historyError ?? "")")

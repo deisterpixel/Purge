@@ -34,6 +34,30 @@ import Testing
     }
 }
 
+@Suite struct MapSliceTests {
+    private func folder(_ sizes: [Int64], loose: Int64 = 0) -> DiskNode {
+        let f = DiskNode(name: "f", path: "/f", isDirectory: true)
+        f.children = sizes.enumerated().map { DiskNode(name: "\($0)", path: "/f/\($0)", isDirectory: true, bytes: $1) }
+        f.bytes = sizes.reduce(0, +) + loose
+        return f
+    }
+    @Test func everyEntryIsReachableThroughTheRest() {
+        for f in [folder([2200, 2100, 1400, 1000] + Array(repeating: 350, count: 133), loose: 40), folder(Array(repeating: 1, count: 500)), folder([900, 0, 0])] {
+            var seen = Set<String>(), level = 0
+            while true {
+                let s = MapSlice(of: f, level: level)
+                #expect(!s.shown.isEmpty && seen.isDisjoint(with: s.shown.map(\.path)))
+                seen.formUnion(s.shown.map(\.path))
+                if s.hidden == 0 { break }
+                #expect(s.restBytes >= 0 && MapSlice(of: f, level: level + 1).bytes == s.restBytes)
+                level += 1
+            }
+            #expect(seen.count == f.children.count && level < 40)
+        }
+    }
+    @Test func emptyFolder() { #expect(MapSlice(of: folder([]), level: 3).entries.isEmpty) }
+}
+
 @Suite struct ScannerTests {
     @Test func countsHardLinksOnceAndDoesNotFollowSymlinks() throws {
         let fm = FileManager.default

@@ -79,7 +79,22 @@ final class AppModel {
     var onlyUnused = true
 
     var scan: DiskScanResult?
-    var folder: DiskNode?
+    /// Where the map is: a folder, or the small entries of one (level above 0).
+    struct Place: Equatable {
+        let node: DiskNode
+        var level = 0
+        static func == (a: Place, b: Place) -> Bool { a.node === b.node && a.level == b.level }
+        var id: String { "\(node.path)#\(level)" }
+    }
+    var trail: [Place] = []
+    var folder: DiskNode? {
+        get { trail.last?.node }
+        set { trail = newValue.map { [Place(node: $0)] } ?? [] }
+    }
+    var slice: MapSlice? { trail.last.map { MapSlice(of: $0.node, level: $0.level) } }
+    func openFolder(_ n: DiskNode) { if n.isDirectory, !n.children.isEmpty { trail.append(Place(node: n)) } }
+    func openRest() { if let p = trail.last, (slice?.hidden ?? 0) > 0 { trail.append(Place(node: p.node, level: p.level + 1)) } }
+    func goBack() { if trail.count > 1 { trail.removeLast() } }
     var mapping = false
     var mapFiles = 0 { didSet { mapTick = Date() } }
     var mapTick = Date()
@@ -240,7 +255,17 @@ final class AppModel {
         }
     }
     func cancelMap() { mapTask?.cancel() }
-    var bigFiles: [BigFile] { (scan?.biggest ?? []).filter { !hiddenFiles.contains($0.id) }.prefix(20).map { $0 } }
+    /// The largest files of the place on screen. Only these can be picked, so a
+    /// tick in another folder never joins a removal unseen.
+    var bigFiles: [BigFile] {
+        guard let p = trail.last else { return [] }
+        let base = p.node.path + "/", level = p.level
+        let inside = level > 0 ? Set((slice?.entries ?? []).map(\.name)) : []
+        return Array((scan?.biggest ?? []).lazy.filter { f in
+            f.path.hasPrefix(base) && !self.hiddenFiles.contains(f.id)
+                && (level == 0 || inside.contains(String(f.path.dropFirst(base.count).prefix { $0 != "/" })))
+        }.prefix(20))
+    }
     var pickedFiles: [BigFile] { bigFiles.filter { fileSelection.contains($0.id) } }
 
     // MARK: History

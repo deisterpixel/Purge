@@ -84,7 +84,7 @@ private let out = ProcessInfo.processInfo.environment["PURGE_ART"]
         }
         m.scan = DiskScanResult(root: root, biggest: files, unreadable: 0, seconds: 6.2)
         m.folder = root
-        let map = try bitmap(RootView(), m, CGSize(width: 1240, height: 940))
+        let map = try bitmap(RootView(), m, CGSize(width: 1240, height: 1060))
         try save(Framed(image: map, width: 1000).padding(60), "map.png")
     }
 }
